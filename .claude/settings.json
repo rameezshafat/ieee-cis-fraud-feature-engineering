@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -c \"import torch; import torch_geometric; print\\('PyG OK', torch.__version__, torch_geometric.__version__\\)\")",
+      "Bash(python3 -c \"import pandas as pd; import numpy as np; import sklearn; print\\('sklearn', sklearn.__version__\\)\")"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+.DS_Store
+
+# Large/raw dataset files
+data/*.csv
+
+# LaTeX and notebook build artifacts
+*.log
+*.aux
+*.out
+*.toc
+*.synctex.gz
+.ipynb_checkpoints/

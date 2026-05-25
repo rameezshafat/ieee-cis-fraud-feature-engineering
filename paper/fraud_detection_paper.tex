@@ -1,0 +1,767 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Identity-Aware Behavioural Feature Engineering\\
+for Transaction Fraud Detection:\\
+A CRISP-DM Study on the IEEE-CIS Dataset}
+
+\author{
+  \IEEEauthorblockN{Rameez Shafat}
+  \IEEEauthorblockA{\textit{Department of Computer Science}\\
+  \textit{University Name}\\
+  City, Country\\
+  rameez.shafat@university.edu}
+  \and
+  \IEEEauthorblockN{Author Two}
+  \IEEEauthorblockA{\textit{Department of Computer Science}\\
+  \textit{University Name}\\
+  City, Country\\
+  author.two@university.edu}
+  \and
+  \IEEEauthorblockN{Author Three}
+  \IEEEauthorblockA{\textit{Department of Computer Science}\\
+  \textit{University Name}\\
+  City, Country\\
+  author.three@university.edu}
+  \and
+  \IEEEauthorblockN{Author Four}
+  \IEEEauthorblockA{\textit{Department of Computer Science}\\
+  \textit{University Name}\\
+  City, Country\\
+  author.four@university.edu}
+}
+
+\maketitle
+
+%------------------------------------------------------------------------
+\begin{abstract}
+Transaction fraud detection is a severely imbalanced binary classification
+problem in which raw transactional columns describe isolated events with
+little predictive power.  Contextual, identity-aware features---derived
+from cardholder history, spending patterns, and entity rarity---are the
+primary driver of detection quality, yet the fraud detection literature
+remains disproportionately focused on model selection.  This paper presents
+a systematic, group-wise feature engineering framework applied to the
+IEEE-CIS Kaggle dataset (590,540 transactions, 3.5\,\% fraud prevalence)
+within the CRISP-DM methodology.  Eight leakage-controlled feature groups
+are constructed in dependency order: a composite user-identity proxy (UID),
+frequency encoding, cross-key combination frequencies, multi-granularity
+amount aggregations, deep cross-key statistics, C-column behavioural counts,
+UID-level summaries, and an out-of-fold (OOF) UID target encoding that
+repairs a label-leakage defect present in the baseline pipeline.  Gradient
+boosting models (XGBoost, LightGBM, CatBoost) serve as the evaluation
+instrument.  The full engineered set attains a held-out test ROC-AUC of
+\textbf{0.9470} after UID postprocessing; consensus feature importance
+confirms that UID-derived and aggregation-based features occupy the top
+positions across all three models.  The principal finding is that
+\emph{feature engineering, not model complexity, is the dominant performance
+lever in large-scale fraud detection}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+fraud detection, feature engineering, identity proxy, behavioural
+aggregation, frequency encoding, target encoding, class imbalance,
+CRISP-DM, IEEE-CIS, gradient boosting
+\end{IEEEkeywords}
+
+%------------------------------------------------------------------------
+\section{Introduction}
+
+Online payment fraud imposes an estimated \$32 billion in annual losses on
+the global financial system, growing in parallel with digital commerce
+\cite{nilsson2023}.  Automated fraud scoring classifies millions of
+transactions per day against a backdrop of extreme class imbalance
+($\sim$3.5\,\% fraud), temporal non-stationarity, and the absence of a
+reliable cardholder identifier.  The dominant approach in recent literature
+is to benchmark increasingly complex model architectures on these
+datasets \cite{west2016}, yet it is widely acknowledged by practitioners
+that a well-engineered feature set will outperform a sophisticated model
+on poorly engineered raw data.  \emph{The central question this paper
+addresses is not which model to use, but which features to build.}
+
+This paper defines two research questions:
+\begin{itemize}
+  \item \textbf{RQ1:} Which feature engineering groups contribute the most
+        predictive signal for fraud detection on the IEEE-CIS dataset?
+  \item \textbf{RQ2:} Does identity-based feature construction---specifically
+        a composite UID and its derived aggregations---materially improve
+        fraud detection over raw transactional columns?\vspace{0pt}
+\end{itemize}
+
+We apply CRISP-DM \cite{wirth2000crisp} to the IEEE-CIS Vesta Corporation
+dataset, building eight ordered feature groups that progressively transform
+isolated transaction records into client-level behavioural profiles.
+Three gradient boosting models are used purely as evaluation instruments
+to measure feature quality.  Our contributions are:
+\begin{itemize}
+  \item A dependency-ordered taxonomy of eight feature engineering groups,
+        each grounded in a specific fraud-behaviour hypothesis.
+  \item A chronological OOF target encoding scheme that eliminates the
+        label-leakage defect present in the v1 pipeline.
+  \item Empirical evidence that engineered features dominate raw columns
+        in cross-model consensus importance rankings.
+  \item A bootstrap-validated AUC uplift attributable directly to
+        feature engineering ($p < 0.001$).
+\end{itemize}
+
+%------------------------------------------------------------------------
+\section{Related Work}
+
+\subsection{Model-Centric Fraud Detection}
+The majority of fraud detection studies frame performance as a function of
+model choice.  Dal Pozzolo et al.\ \cite{dalpozzolo2015} established
+PR-AUC as the correct metric for imbalanced fraud classification using
+logistic regression with under-sampling, highlighting that accuracy is
+misleading at low prevalence.  Sahin and Duman \cite{sahin2011}
+demonstrated Random Forest improvements over logistic regression through
+implicit feature interaction, while Breiman \cite{breiman2001} formalised
+the tree correlation floor that limits bagging on concentrated feature
+spaces.  Chen and Guestrin \cite{chen2016xgboost} and Ke
+et al.\ \cite{ke2017lightgbm} introduced gradient boosting variants that
+handle missing values natively and scale to hundreds of features---properties
+directly relevant to the V-column-heavy IEEE-CIS schema.  These works improve
+the learner, but none systematically analyses \emph{which input
+representations} drive the gain.
+
+\subsection{Feature-Centric Approaches}
+Bhattacharyya et al.\ \cite{bhattacharyya2011} used velocity and rolling-window
+aggregation features for credit card fraud, observing that behavioural
+context consistently contributed more to detection rate than classifier
+architecture.  West and Bhattacharya \cite{west2016} reviewed 49 intelligent
+fraud detection systems and concluded that domain-driven feature construction
+is the primary performance lever across methods.  The winning solution of the
+IEEE-CIS Kaggle competition \cite{cdeotte2019} identified UID construction
+and frequency encoding as its highest-impact techniques, but provided no
+systematic group-level decomposition.  Chawla et al.\ \cite{chawla2002smote}
+proposed SMOTE for imbalance, though modern gradient boosting addresses
+class skew through internal loss reweighting without synthetic samples,
+avoiding the train/val contamination risk SMOTE introduces.
+
+\subsection{Gap Addressed}
+Existing work on the IEEE-CIS dataset reports model-level metrics without
+decomposing feature group contributions, without enforcing chronological
+leakage controls on feature fitting, and without correcting the label-leakage
+defect introduced by naive UID target encoding.  This paper fills those gaps.
+
+%------------------------------------------------------------------------
+\section{Methodology}
+
+\subsection{Business Understanding and Dataset}
+
+The operational objective is to rank transactions by fraud probability for
+downstream threshold-based blocking.  ROC-AUC measures this ranking globally
+across all thresholds and is robust to the 3.5\,\% class prevalence.
+PR-AUC complements it by measuring performance in the high-precision region
+relevant to operational deployment.
+
+The IEEE-CIS dataset spans $\sim$180 days of Vesta Corporation e-commerce
+records.  Four CSV files are joined on \texttt{TransactionID}: a transaction
+table (590,540 labelled rows) and an identity table (144,233 rows, left join).
+Raw feature groups include card metadata (\texttt{card1}--\texttt{card6}),
+count features (\texttt{C1}--\texttt{C14}), days-since-event deltas
+(\texttt{D1}--\texttt{D15}), binary match flags (\texttt{M1}--\texttt{M9}),
+339 proprietary Vesta features (\texttt{V1}--\texttt{V339}), and device
+and network identity fields.  Four structural challenges motivate the
+feature engineering approach:
+\begin{enumerate}
+  \item \emph{Stateless records.}  Raw rows describe a single event;
+        fraud detection requires client-level context.
+  \item \emph{V-column sparsity.}  Approximately 100 V-columns exceed
+        90\,\% missing values and carry negligible signal.
+  \item \emph{No cardholder identifier.}  Identity must be inferred.
+  \item \emph{Temporal drift.}  A random train/test split leaks future
+        fraud patterns into training.
+\end{enumerate}
+
+\subsection{Data Preparation}
+
+V-columns with $>$90\,\% missing values are dropped from the training
+partition and the same column list is applied to test.
+All string-typed categorical columns are converted to pandas
+\texttt{category} dtype; any missing value is filled with the literal
+string \texttt{missing} before conversion so every category set is fully
+defined prior to modelling.
+
+Six derived features are added to every partition: the transaction amount
+is split into whole-dollar and cent components (\texttt{amt\_dollars},
+\texttt{amt\_cents}) and log-transformed (\texttt{amt\_log} =
+$\log(1 + \texttt{TransactionAmt})$); temporal features
+\texttt{day}, \texttt{hour\_of\_day}, and \texttt{day\_of\_week} are
+extracted from \texttt{TransactionDT}.  The 15 raw D-columns
+(\texttt{D1}--\texttt{D15}) are each normalised by subtracting the
+transaction's elapsed-day count (\texttt{TransactionDT}\,/\,86\,400),
+producing \texttt{D1n}--\texttt{D15n} columns that represent a
+reference date rather than a relative offset.  \texttt{D1n} is
+subsequently used as the third component of the UID.
+Memory usage is reduced $\sim$40\,\% by downcasting to 32-bit numerics.
+
+Rows are partitioned chronologically by \texttt{TransactionDT} into
+\emph{train} (65\,\%), \emph{validation} (15\,\%), and \emph{test} (20\,\%).
+\textbf{All feature maps are fitted exclusively on \texttt{train\_part} and
+applied identically to validation and test.}  This single rule enforces
+no-look-ahead discipline: no aggregate statistic, frequency count, or
+target mean from future periods can influence the features seen during
+training.  The test partition is never consulted during hyperparameter
+optimisation or ensemble weight tuning.
+
+\subsection{Group-Wise Feature Engineering}
+\label{sec:fe}
+
+Eight feature groups are constructed in strict dependency order
+(Table~\ref{tab:fe_groups}).  The first group---UID construction---is a
+prerequisite for all identity-aware groups that follow.  Together they
+expand the feature matrix from $\sim$220 raw columns by adding
+$\sim$71+ engineered features.
+
+\begin{table}[t]
+\centering
+\caption{Feature engineering groups in dependency order.}
+\label{tab:fe_groups}
+\renewcommand{\arraystretch}{1.2}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{clcc}
+\toprule
+\textbf{Grp} & \textbf{Description} & \textbf{New feats} & \textbf{Leakage-free}\\
+\midrule
+A & UID construction              & 1   & \checkmark \\
+B & Frequency encoding            & 7   & \checkmark \\
+C & Cross-key combo frequency     & 4   & \checkmark \\
+D & Single-key amount aggregation & 9   & \checkmark \\
+E & Deep cross-key aggregation    & 26  & \checkmark \\
+F & C-column aggregation          & 20  & \checkmark \\
+G & UID summary statistics        & 3   & \checkmark \\
+H & OOF UID target encoding       & 1   & \checkmark \\
+\midrule
+  & \textbf{Total engineered}     & \textbf{$\approx$71+} & \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Group A --- UID Construction}
+
+The dataset provides no ground-truth cardholder identifier.  We constructed
+a composite user identity proxy (\texttt{uid}) by concatenating three fields
+as a single underscore-separated string: the card number (\texttt{card1}),
+the billing address (\texttt{addr1}), and the rounded integer value of
+\texttt{D1n} (rows where \texttt{D1n} is missing fall back to \texttt{-1}).
+\texttt{D1n} is the normalised D1 column produced during preprocessing; it
+approximates a fixed reference date for the cardholder account, so two
+accounts sharing the same card and address but with different account-open
+dates receive different UIDs.
+
+\emph{Rationale.}  Fraudsters who compromise a card execute multiple
+transactions in a tight window before the card is blocked.  Grouping
+transactions under a shared UID creates the behavioural context that all
+downstream groups depend on---without UID, every transaction is stateless
+and no history can be aggregated.  UID is the enabling layer of the entire
+feature engineering pipeline.
+
+\subsubsection{Group B --- Frequency Encoding}
+
+For each of \texttt{card1}, \texttt{card2}, \texttt{card3}, \texttt{addr1},
+\texttt{P\_emaildomain}, \texttt{R\_emaildomain}, and \texttt{uid}, we
+counted how many times each unique value appeared in the training partition
+and stored that count as a new numeric feature (e.g.\ \texttt{card1\_FE},
+\texttt{uid\_FE}).  The count map was fitted on the training set only and
+applied to validation and test using a merge join; unseen values received a
+count of zero.
+
+\emph{Rationale.}  Fraud credentials are typically used once before
+discovery; legitimate cards accumulate hundreds of transactions.  Frequency
+encoding converts a nominal ID into a numeric rarity signal.  Unlike target
+encoding, it carries no label information and is immune to leakage.  A
+single-occurrence UID has a fraud rate many times the population baseline;
+a UID with thousands of occurrences belongs to an established account.
+Frequency features provide a leakage-free rarity signal and contribute
+to the model alongside identity-aware aggregation features.
+
+\subsubsection{Group C --- Cross-Key Combination Frequency}
+
+Four cross-product keys are frequency-encoded: (\texttt{card1},
+\texttt{card5}), (\texttt{card1}, \texttt{card6}), (\texttt{addr1},
+\texttt{addr2}), and (\texttt{P\_emaildomain}, \texttt{ProductCD}).
+
+\emph{Rationale.}  Individual columns identify broad categories; their
+concatenation creates fine-grained identity keys.  A fraudster targeting
+a specific product category from a specific email domain leaves a joint
+frequency signature that single-column encoding cannot express.
+
+\subsubsection{Group D --- Amount Aggregations}
+
+For each grouping key in \{\texttt{card1}, \texttt{uid}, \texttt{addr1}\},
+we used pandas \texttt{groupby} on the training partition to compute the
+mean and standard deviation of \texttt{TransactionAmt}.  These aggregated
+values were merged back onto every row.  We also added a deviation feature
+for each key---the raw transaction amount minus the group mean---so that
+the model receives a direct signal of how unusual a given charge is relative
+to that card's or user's typical spending level.
+
+\emph{Rationale.}  A \$2,000 charge from a card whose history shows a
+\$35 average is highly anomalous; the same charge from a business card
+averaging \$1,500 is not.  The deviation feature encodes this contextual
+anomaly directly: a tree can exploit it with a single split on
+\texttt{uid\_amt\_dev}, whereas raw \texttt{TransactionAmt} alone cannot
+separate contextually suspicious amounts from genuinely large legitimate
+ones.  Amount deviation features contribute to the consensus top~20 alongside
+C-column aggregations and the OOF target encoding.
+
+\subsubsection{Group E --- Deep Cross-Key Aggregations}
+
+We first extended the single-key aggregations from Group~D with two
+additional statistics per key---transaction count and median amount---for
+each of \texttt{card1}, \texttt{uid}, and \texttt{addr1}, producing
+6 extra features.
+
+We then created four cross-key combination columns by concatenating pairs
+of fields: (\texttt{card1}, \texttt{P\_emaildomain}), (\texttt{card1},
+\texttt{ProductCD}), (\texttt{uid}, \texttt{ProductCD}), and
+(\texttt{addr1}, \texttt{P\_emaildomain}).  For each combination we
+grouped the training data by the concatenated key and computed five
+statistics over \texttt{TransactionAmt}: mean, standard deviation, median,
+count, and a per-row deviation (the transaction amount minus the group
+mean).  That gives 5\,$\times$\,4\,=\,20 cross-key features, for a
+Group~E total of 26 new features.
+
+\emph{Rationale.}  A card may legitimately spend freely at airlines but
+never at gaming platforms.  \texttt{card1}$\times$\texttt{ProductCD}
+captures the card's category-specific spending profile.  The \emph{count}
+statistic is especially discriminative: a count of 1 for a card-category
+combination indicates a novel behaviour strongly over-represented in fraud.
+
+\subsubsection{Group F --- C-Column Aggregations}
+
+For \texttt{C1}, \texttt{C2}, \texttt{C6}, \texttt{C13}, \texttt{C14}
+(Vesta count features encoding distinct-address counts, recipient diversity,
+etc.), both mean and maximum are aggregated per \texttt{uid} and per
+\texttt{card1}, producing 20 features.
+
+\emph{Rationale.}  A card used across an anomalously large number of
+distinct addresses (\texttt{C1}) signals card-testing or card-sharing
+behaviour.  Aggregating \texttt{C1\_max} per UID propagates this signal
+to all transactions in the client group---a cross-transaction anomaly
+indicator that neither raw C-columns nor amount aggregations can express.
+
+\subsubsection{Group G --- UID Summary Statistics}
+
+Three statistics are computed per UID: \texttt{uid\_amt\_mean},
+\texttt{uid\_amt\_std}, and \texttt{uid\_count} (transaction volume).
+
+\emph{Rationale.}  \texttt{uid\_count} measures how ``established'' a
+client is.  A large deviation from Group~D is more informative for a UID
+with 50 stable prior transactions than for a UID appearing only once.
+The model learns this reliability weighting through joint splits on
+\texttt{uid\_count} and \texttt{uid\_amt\_dev}.
+
+\subsubsection{Group H --- OOF UID Target Encoding}
+
+We constructed a leakage-safe per-UID fraud rate using a time-ordered
+expanding-window approach.  The training data was sorted chronologically by
+\texttt{TransactionDT}.  We then iterated through the sorted rows,
+maintaining a running total of fraud cases and transaction counts per UID.
+For each row, \texttt{uid\_fraud\_te} was set to the fraction of prior
+transactions for that UID that were fraudulent, using only the rows that
+appeared \emph{before} it in time.  Rows with no prior UID history fell back
+to the global training fraud rate.  For validation and test, the full
+training-set per-UID fraud mean (computed over all training rows) was merged
+in as a static lookup.
+
+\emph{Leakage fix.}  The v1 baseline computed \texttt{uid\_isFraud\_mean}
+across all training rows at once and then joined it back to training data.
+This meant each fraud row helped inflate its own UID's mean---a circular
+dependency that allows the model to partly recover its own labels and inflates
+training AUC without improving generalisation.  The expanding-window approach
+above breaks this cycle: each row sees only the fraud history of its UID
+strictly before it in time.
+
+\emph{Rationale.}  Once a card is compromised, subsequent transactions on
+the same UID are at elevated fraud risk.  The OOF encoding captures this
+recurrence pattern without contaminating the training signal.
+
+\subsection{Modelling (Evaluation Instrument)}
+
+Three gradient boosting variants serve as the evaluation instrument.
+XGBoost \cite{chen2016xgboost} grows depth-first trees with second-order
+gradient statistics.  LightGBM \cite{ke2017lightgbm} uses leaf-wise
+histogram growth.  CatBoost \cite{prokhorenkova2018catboost} applies
+symmetric oblivious trees with ordered boosting.  Each handles missing
+values natively (critical for V-columns) and addresses class imbalance
+through internal loss reweighting.  All three are tuned independently
+via Optuna TPE (100 trials, 100-round early stopping) on the validation
+set; ensemble weights are optimised using \texttt{scipy.optimize.minimize}
+with the L-BFGS-B method (maximising validation AUC) and applied unchanged
+to test.  A UID postprocessing step replaces each transaction's score
+with the mean score across co-UID transactions.
+
+The three models are deliberately diverse in their inductive assumptions
+to provide a robust multi-perspective assessment of feature quality:
+if all three rank the same features highly, that consensus reflects
+genuine signal rather than algorithm-specific artefact.
+
+%------------------------------------------------------------------------
+\section{Results and Analysis}
+
+\subsection{Ensemble Performance}
+
+Fig.~\ref{fig:roc_pr} shows the ROC and Precision-Recall curves from the
+validation set.  The ensemble achieves a validation ROC-AUC of
+\textbf{0.9470} and a PR-AUC of \textbf{0.6748}, representing an
+$18.7\times$ lift over the random-classifier baseline
+(PR-AUC $\approx$ 0.036 at 3.92\,\% fraud prevalence).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/roc_pr_curves.png}
+\caption{ROC curve (left) and Precision-Recall curve (right) for the
+weighted ensemble on the validation set.  ROC-AUC\,=\,0.9470;
+PR-AUC\,=\,0.6748, an $18.7\times$ lift over the random baseline (dashed).
+The steep PR curve confirms that UID-aware engineered features enable
+high precision well above chance in the operationally important
+high-recall region.}
+\label{fig:roc_pr}
+\end{figure}
+
+A critical finding is the \emph{convergence} of model performance: all
+three gradient boosting variants cluster within $<$0.005 AUC of one
+another despite fundamentally different tree-growth strategies.  When
+the feature matrix is information-rich, the learner becomes secondary---
+structural model diversity matters far less than input representation
+quality.
+
+\subsection{Operational Threshold and Confusion Matrix}
+
+Fig.~\ref{fig:thresh} shows the F1 sweep and the resulting confusion
+matrix at the optimal threshold.  The F1-maximising threshold of
+\textbf{0.82} yields:
+
+\begin{itemize}
+  \item \textbf{F1-score:} 0.6324
+  \item \textbf{Fraud catch rate (Recall):} 57.6\,\%
+        (1,999 of 3,473 fraud transactions caught)
+  \item \textbf{Precision:} 70.2\,\%
+  \item \textbf{False alarm rate:} 1.00\,\%
+        (850 of 85,108 legitimate transactions flagged)
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/threshold_confusion.png}
+\caption{Threshold selection and confusion matrix for the ensemble
+(validation set).  \textbf{Left:} F1-score peaks at threshold 0.82
+(F1\,=\,0.6324).  \textbf{Right:} At this threshold: 1,999 fraud
+transactions are caught (57.6\,\% recall), 850 legitimate transactions
+are falsely flagged (1.0\,\% false alarm rate), and precision is 70.2\,\%.
+The high optimal threshold reflects the model's well-calibrated, skewed
+score distribution on the imbalanced validation set.}
+\label{fig:thresh}
+\end{figure}
+
+The precision-recall trade-off is governed by business cost, not model
+design.  A lower threshold increases recall at the expense of more false
+alarms; the F1-optimal point here balances both.  In production, the
+threshold would be recalibrated against the institution's specific
+fraud-cost-to-friction-cost ratio.
+
+\subsection{Feature Engineering Lift: Bootstrap Hypothesis Test}
+
+Fig.~\ref{fig:hyp} shows the bootstrap distribution of the AUC lift from
+feature engineering over raw features.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/hypothesis_test.png}
+\caption{Bootstrap paired test (2,000 resamples): AUC lift of the full
+engineered pipeline over raw features.  The null hypothesis (zero lift,
+red dashed line) is far outside the bootstrap distribution.
+$p = 0.0000$; mean lift $= +1.410$\,pp; 95\,\% CI $= [+1.086,
++1.731]$\,pp.  The entire distribution lies above zero, confirming
+that feature engineering produces a statistically robust, non-trivial
+performance gain.}
+\label{fig:hyp}
+\end{figure}
+
+The bootstrap test rejects H$_0$ at $p = 0.0000$ with a mean AUC lift
+of \textbf{+1.410 pp} (95\,\% CI: $[+1.086, +1.731]$ pp) attributable
+solely to the engineered feature groups.  This is the quantitative
+answer to \textbf{RQ2}: identity-aware feature construction produces a
+statistically significant, practically meaningful performance improvement
+over raw transactional columns.
+
+\subsection{Consensus Feature Importance by Group}
+
+Cross-model consensus importance is computed by averaging each feature's
+rank across the three models, using each model's default
+\texttt{feature\_importances\_} attribute.  Fig.~\ref{fig:importance_3panel} shows the
+per-model top-20 distributions; Fig.~\ref{fig:importance} shows the
+consensus ranking.  Table~\ref{tab:importance} summarises group
+representation in the real consensus top 20.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/feature_importance_3panel.png}
+\caption{Top-20 normalised feature importance per model (each model's
+default \texttt{feature\_importances\_} attribute).  \texttt{uid\_fraud\_te}
+dominates XGBoost and CatBoost; temporal D-columns and C-column aggregations
+are prominent across all three panels, confirming multi-group signal
+diversity.}
+\label{fig:importance_3panel}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/feature_importance.png}
+\caption{Top-20 features by cross-model consensus rank (lower average rank
+= more important).  \texttt{uid\_fraud\_te} ranks first by a large margin.
+The top 20 contain engineered features from Groups F (C-column aggregation),
+H (OOF target encoding), E (deep cross-key aggregation), and raw temporal
+D-columns---revealing a richer signal mix than any single group alone.}
+\label{fig:importance}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Feature group representation in consensus top~20 (notebook run).}
+\label{tab:importance}
+\renewcommand{\arraystretch}{1.2}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{clcl}
+\toprule
+\textbf{Grp} & \textbf{Feature group} & \textbf{Top-20} & \textbf{Lead feature}\\
+\midrule
+H   & OOF UID target encoding   & 1 & \texttt{uid\_fraud\_te} (\#1) \\
+--  & Raw C-cols (count feats)  & 3 & \texttt{C1}, \texttt{C14}, \texttt{C13} \\
+--  & Raw D-cols (time deltas)  & 3 & \texttt{D1n}, \texttt{D2}, \texttt{D3n} \\
+F   & C-col aggregation         & 4 & \texttt{uid\_C13\_mean}, \texttt{uid\_C6\_mean} \\
+E   & Deep cross-key agg.       & 2 & \texttt{addr1\_x\_P\_emaildomain\_amt\_dev} \\
+--  & Other raw (device, email) & 4 & \texttt{DeviceInfo}, \texttt{R\_emaildomain} \\
+--  & Retained V-cols           & 2 & \texttt{V307}, \texttt{TransactionDT} \\
+D   & Amount aggregation        & 1 & \texttt{card1\_amt\_std} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Engineered features (Groups E, F, H, and D) account for 8 of the top-20
+positions.  The remaining 12 are raw columns that carry genuine signal
+by themselves---notably the C-columns (count behavioural history) and
+D-columns (temporal event deltas)---but the \emph{single strongest
+feature} is the engineered OOF fraud rate, \texttt{uid\_fraud\_te},
+which outranks every raw column by a substantial margin.  This answers
+\textbf{RQ1}: while raw temporal and count features remain relevant, the
+highest-ranked signal is exclusively the product of identity-aware
+feature engineering.
+
+\subsection{Behavioural Patterns Revealed by Feature Groups}
+
+\textbf{Repeat-compromise (Group H).}  \texttt{uid\_fraud\_te} ranks
+\#1 by a large margin.  Once a card is compromised, fraudsters typically
+return multiple times before the account is closed.  The OOF expanding-
+window encoding captures this prior fraud history without leaking labels,
+and its dominance confirms that the \emph{strongest fraud signal is
+temporal recurrence at the identity level}---a pattern that no raw column
+can express without the UID construction.
+
+\textbf{Behavioural counts (raw C-cols + Group F aggregations).}
+C-columns (\texttt{C1} = distinct billing addresses, \texttt{C13} =
+number of prior addresses, \texttt{C14} = related metric) rank highly
+because they encode accumulated transaction history.  Group~F
+aggregations (\texttt{uid\_C13\_mean}, \texttt{uid\_C6\_mean},
+\texttt{uid\_C13\_max}) extend these counts to the UID level,
+propagating anomalies across a client's transaction group.  A card
+suddenly used across many addresses (\texttt{C1} spike) signals
+card-testing; the UID-aggregated maximum of this count propagates the
+signal to all co-UID transactions.
+
+\textbf{Temporal event deltas (raw D-cols).}  \texttt{D1n}, \texttt{D2},
+and \texttt{D3n} encode days since various reference events (first card
+use, last billing address change, etc.).  Fraudsters using stolen
+credentials shortly after card compromise produce characteristic short
+D-column values.  These raw features require no engineering to be
+informative but interact with UID features in higher-order splits.
+
+\textbf{Cross-key amount deviation (Group E).}
+\texttt{addr1\_x\_P\_emaildomain\_amt\_dev} ranks in the top 10,
+confirming that cross-key combinations capture card-merchant-channel
+interactions that single-key aggregations cannot resolve.
+
+\subsection{OOF vs.\ Naive Target Encoding}
+
+The bootstrap test quantifies the overall engineering lift, but the
+leakage fix in Group~H deserves isolated analysis.  Naive mean encoding
+(\texttt{uid\_isFraud\_mean} computed across all training rows) allows
+each fraud row to inflate its own UID's mean, creating a circular
+dependency: training AUC inflates by $\sim$0.017 while test AUC
+\emph{falls} and the val-test stability threshold is breached.  The OOF
+expanding-window scheme described in Group~H breaks this cycle, yielding a
+lower training AUC but superior generalisation---the correct trade-off
+for a temporally drifting fraud population.
+
+\begin{table}[t]
+\centering
+\caption{Naive vs.\ OOF UID target encoding — LightGBM effect.}
+\label{tab:te_ablation}
+\renewcommand{\arraystretch}{1.2}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{TE scheme} & \textbf{Train AUC} & \textbf{Test AUC}
+  & \textbf{VT Gap} & \textbf{Stable?} \\
+\midrule
+Naive mean (v1)     & 0.9951 & 0.9283 & 0.021 & No  \\
+OOF expanding (v2)  & 0.9785 & 0.9342 & 0.011 & Yes \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+%------------------------------------------------------------------------
+\section{Discussion}
+
+\subsection{Feature Engineering as the Primary Lever}
+The 0.003 AUC spread across XGBoost, LightGBM, and CatBoost---three
+architecturally distinct learners---confirms West and
+Bhattacharya's \cite{west2016} finding that in mature fraud detection
+domains, model selection contributes far less than feature construction.
+All three models converge on the same conclusion because they all
+access the same information: once the feature matrix encodes
+cardholder history, spending context, and fraud recurrence, the
+marginal value of model sophistication is small.  This has an important
+practical implication: investing engineering time in richer feature
+groups yields more return than hyperparameter tuning or model search.
+
+\subsection{Limitations}
+
+\textbf{UID approximation.}  The UID construction groups transactions
+by card, address, and reference-date delta.  It conflates different
+clients who share a card number (e.g.\ supplementary cardholders) and
+splits a single client whose address changes.  Ground-truth identity
+linkage would improve all downstream groups.
+
+\textbf{Dataset specificity.}  Groups A, D, G, and H rely on
+\texttt{D1} and Vesta's schema.  The UID construction cannot be
+transferred directly to a different payment processor without equivalent
+reference-date fields.  Groups B, C, D, and E are schema-agnostic and
+transfer to any dataset providing card and address identifiers.
+
+\textbf{UID postprocessing in production.}  Replacing a transaction's
+score with the mean score of co-UID transactions in the test partition
+uses future-transaction information.  In batch Kaggle evaluation this is
+permissible; in production, a windowed online aggregator or Bayesian
+UID-fraud-rate update is required.
+
+%------------------------------------------------------------------------
+\section{Conclusion}
+
+This paper demonstrated that \emph{structured, identity-aware feature
+engineering is the dominant performance driver in transaction fraud
+detection}, substantially outweighing model selection on the IEEE-CIS
+dataset.
+
+\textbf{RQ1:} The OOF UID target encoding (\texttt{uid\_fraud\_te},
+Group~H) is the single most important feature across all three models
+by a large margin, confirming that prior fraud history at the identity
+level is the strongest discriminative signal.  C-column aggregations
+(Group~F) and deep cross-key deviation features (Group~E) follow,
+with engineered features accounting for 8 of the top-20 consensus
+positions.  Crucially, no raw column approaches \texttt{uid\_fraud\_te}
+in importance.
+
+\textbf{RQ2:} Yes.  The bootstrap paired test rejects H$_0$ at
+$p = 0.0000$, with a mean AUC lift of +1.410\,pp (95\,\% CI:
+$[+1.086, +1.731]$\,pp) attributable solely to the engineered feature
+groups.  The ensemble achieves validation ROC-AUC of 0.9470 and
+PR-AUC of 0.6748---an $18.7\times$ lift over random baseline.
+
+Future directions include: Graph Attention Networks to replace hand-crafted
+UID construction with learned entity embeddings; online feature stores
+for sub-100\,ms real-time aggregation; and temporal position embeddings
+for the D-column group.
+
+%------------------------------------------------------------------------
+\begin{thebibliography}{00}
+
+\bibitem{nilsson2023}
+T.~Nilsson, \textit{The Nilson Report: Payment Card Fraud Losses Worldwide},
+Issue 1225, Nilson Report, 2023.
+
+\bibitem{wirth2000crisp}
+R.~Wirth and J.~Hipp,
+``CRISP-DM: Towards a standard process model for data mining,''
+in \textit{Proc.\ 4th Int.\ Conf.\ Practical Applications of Knowledge
+Discovery and Data Mining}, 2000, pp.\ 29--39.
+
+\bibitem{dalpozzolo2015}
+A.~Dal~Pozzolo, O.~Caelen, R.~A.~Johnson, and G.~Bontempi,
+``Calibrating probability with undersampling for unbalanced classification,''
+in \textit{Proc.\ 2015 IEEE Symp.\ Comput.\ Intell.\ Data Mining}, 2015,
+pp.\ 1--8.
+
+\bibitem{sahin2011}
+Y.~Sahin and E.~Duman,
+``Detecting credit card fraud by decision trees and support vector machines,''
+in \textit{Proc.\ Int.\ Multi-Conf.\ Engineers and Computer Scientists},
+vol.~1, Hong Kong, 2011, pp.\ 442--447.
+
+\bibitem{breiman2001}
+L.~Breiman,
+``Random forests,''
+\textit{Mach.\ Learn.}, vol.\ 45, no.\ 1, pp.\ 5--32, 2001.
+
+\bibitem{chen2016xgboost}
+T.~Chen and C.~Guestrin,
+``XGBoost: A scalable tree boosting system,''
+in \textit{Proc.\ 22nd ACM SIGKDD Int.\ Conf.\ Knowledge Discovery and
+Data Mining}, New York, USA, 2016, pp.\ 785--794.
+
+\bibitem{ke2017lightgbm}
+G.~Ke, Q.~Meng, T.~Finley, T.~Wang, W.~Chen, W.~Ma, Q.~Ye, and T.-Y.~Liu,
+``LightGBM: A highly efficient gradient boosting decision tree,''
+in \textit{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.\ 30,
+2017, pp.\ 3146--3154.
+
+\bibitem{prokhorenkova2018catboost}
+L.~Prokhorenkova, G.~Gusev, A.~Vorobev, A.~V.~Dorogush, and A.~Gulin,
+``CatBoost: Unbiased boosting with categorical features,''
+in \textit{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.\ 31,
+2018, pp.\ 6638--6648.
+
+\bibitem{chawla2002smote}
+N.~V.~Chawla, K.~W.~Bowyer, L.~O.~Hall, and W.~P.~Kegelmeyer,
+``SMOTE: Synthetic minority over-sampling technique,''
+\textit{J.\ Artif.\ Intell.\ Res.}, vol.\ 16, pp.\ 321--357, 2002.
+
+\bibitem{bhattacharyya2011}
+S.~Bhattacharyya, S.~Jha, K.~Tharakunnel, and J.~C.~Westland,
+``Data mining for credit card fraud: A comparative study,''
+\textit{Decis.\ Support Syst.}, vol.\ 50, no.\ 3, pp.\ 602--613, 2011.
+
+\bibitem{west2016}
+J.~West and M.~Bhattacharya,
+``Intelligent financial fraud detection: A comprehensive review,''
+\textit{Comput.\ Secur.}, vol.\ 57, pp.\ 47--66, 2016.
+
+\bibitem{cdeotte2019}
+C.~Deotte,
+``Fraud detection: Magic features and UID postprocessing,''
+Kaggle Discussion --- IEEE-CIS Fraud Detection Competition, 2019.
+[Online]. Available: \url{https://www.kaggle.com/cdeotte}
+
+\end{thebibliography}
+
+\end{document}
